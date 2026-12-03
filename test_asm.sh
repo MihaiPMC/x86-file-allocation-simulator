@@ -1,113 +1,76 @@
 #!/bin/bash
+set -euo pipefail
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "Usage: $0 <program.s> [test_number]"
-    exit 1
+if [[ $# -lt 1 || $# -gt 3 ]]; then
+    echo "Usage: $0 <program.s> [test_number] [--stress]" >&2
+    exit 2
 fi
 
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 program="$1"
-basename=$(basename "$program" .s)
+if [[ ! -f "$program" ]]; then
+    program="$root/src/$program"
+fi
+shift
 
-if [ "$#" -eq 2 ]; then
-    test_number_to_run="$2"
-else
-    test_number_to_run=-1
+test_number=""
+if [[ $# -gt 0 && "$1" != "--stress" ]]; then
+    test_number="$1"
+    shift
+    if [[ ! "$test_number" =~ ^[1-7]$ ]]; then
+        echo "Test number must be between 1 and 7." >&2
+        exit 2
+    fi
 fi
 
-echo "Compiling assembly program..."
-gcc -m32 "$program" -o "$basename" 
-
-if [ $? -ne 0 ]; then
-    echo "Compilation failed!"
-    exit 1
+stress=false
+if [[ $# -eq 1 && "$1" == "--stress" ]]; then
+    stress=true
+elif [[ $# -gt 0 ]]; then
+    echo "Expected --stress." >&2
+    exit 2
 fi
 
-compare_lines() {
-    local actual="$1"
-    local expected="$2"
-    local line_number=1
-    local actual_line=""
-    local expected_line=""
-    
-    while IFS= read -r actual_line && IFS= read -r expected_line <&3; do
-        actual_line=$(echo "$actual_line" | sed 's/[[:space:]]*$//')
-        expected_line=$(echo "$expected_line" | sed 's/[[:space:]]*$//')
-        
-        if [ "$actual_line" != "$expected_line" ]; then
-            echo "Difference found at line $line_number:"
-            echo "Expected: $expected_line"
-            echo "Actual:   $actual_line"
-            return
-        fi
-        ((line_number++))
-    done < "$actual" 3< "$expected"
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+gcc -m32 -no-pie "$program" -o "$scratch/program"
+
+compare_output() {
+    sed 's/[[:space:]]*$//' "$1" > "$scratch/expected"
+    sed 's/[[:space:]]*$//' "$2" > "$scratch/actual"
+    diff -u "$scratch/expected" "$scratch/actual"
 }
 
-test_number=1
-all_tests_passed=true
+failed=0
+for input in "$root"/tests/fixtures/*.in; do
+    number="$(basename "$input" .in)"
+    if [[ -n "$test_number" && "$number" != "$test_number" ]]; then
+        continue
+    fi
 
-for input_file in *.in; do
-    if [[ "$input_file" =~ [0-9] ]]; then
-        if [ "$test_number_to_run" -ne -1 ] && [ "$test_number" -ne "$test_number_to_run" ]; then
-            ((test_number++))
-            continue
-        fi
-        
-        expected_output="${input_file%.in}.ok"
-        output_file="${input_file%.in}.out"
-        
-        if [ ! -f "$expected_output" ]; then
-            echo "Missing expected output file: $expected_output"
-            continue
-        fi
-
-        ./"$basename" < "$input_file" > "$output_file"
-
-        actual_output=$(cat "$output_file" | sed 's/[[:space:]]*$//')
-        expected_output_cleaned=$(cat "$expected_output" | sed 's/[[:space:]]*$//')
-
-        if [ "$actual_output" == "$expected_output_cleaned" ]; then
-            echo -e "\033[32mTest $test_number: OK\033[0m"
-        else
-            echo -e "\033[31mTest $test_number: WRONG_ANSWER\033[0m"
-            compare_lines "$output_file" "$expected_output"
-            all_tests_passed=false
-        fi
-        
-        ((test_number++))
+    if "$scratch/program" < "$input" > "$scratch/output" &&
+        compare_output "${input%.in}.ok" "$scratch/output"; then
+        echo "Test $number: OK"
+    else
+        echo "Test $number: FAILED" >&2
+        failed=1
     fi
 done
 
-index=1
-
-if [ "$all_tests_passed" == true ]; then
-    echo -e "\033[32mAll pre-existing tests passed! Proceeding with stress testing...\033[0m"
-    
-    while true; do
-        g++ -o generator generator.cpp
-        ./generator > stress_test.in
-
-        g++ -o solutie solutie.cpp
-        ./solutie < stress_test.in > stress_test.ok
-
-        ./"$basename" < stress_test.in > stress_test.out
-
-        actual_output=$(cat stress_test.out | sed 's/[[:space:]]*$//')
-        expected_output=$(cat stress_test.ok | sed 's/[[:space:]]*$//')
-
-        if [ "$actual_output" == "$expected_output" ]; then
-            echo -e "\033[32mStress Test $index: OK\033[0m"
-        else
-            echo -e "\033[31mStress Test $index: WRONG_ANSWER\033[0m"
-            compare_lines "stress_test.out" "stress_test.ok"
-            exit
-        fi
-
-        ((index++))
-        rm generator solutie
-    done
-else
-    echo -e "\033[31mSome pre-existing tests failed. Stress test skipped.\033[0m"
+if [[ "$failed" -ne 0 ]]; then
+    exit 1
 fi
 
-rm "$basename"
+if [[ "$stress" == true ]]; then
+    g++ "$root/src/generator.cpp" -o "$scratch/generator"
+    g++ "$root/src/solutie.cpp" -o "$scratch/reference"
+    index=1
+    while true; do
+        "$scratch/generator" > "$scratch/input"
+        "$scratch/reference" < "$scratch/input" > "$scratch/reference-output"
+        "$scratch/program" < "$scratch/input" > "$scratch/output"
+        compare_output "$scratch/reference-output" "$scratch/output"
+        echo "Stress test $index: OK"
+        ((index += 1))
+    done
+fi
