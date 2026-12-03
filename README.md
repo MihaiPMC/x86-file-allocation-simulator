@@ -15,3 +15,23 @@ bash test_asm.sh part2.s
 ```
 
 [tests/fixtures/](tests/fixtures/) contains numbered tests and expected output for Part 2. Run an individual fixture with `bash test_asm.sh part2.s 1`. Append `--stress` to compare random cases against the C++ reference until a difference appears or you stop the run with Ctrl+C. See [tests/examples/](tests/examples/) for additional example inputs.
+
+## Example
+
+Part 2 reads a command count followed by the commands. This example adds descriptor `7` with size `16`, then looks up descriptor `7`. The two lines show the allocated range and the lookup result.
+
+```sh
+./build/part2 <<'EOF'
+2
+1
+1
+7 16
+2
+7
+EOF
+```
+
+```text
+7: ((0, 0), (0, 1))
+((0, 0), (0, 1))
+```
